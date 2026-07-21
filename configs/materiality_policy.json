@@ -1,0 +1,30 @@
+{
+  "default": {
+    "amount_threshold": 50000,
+    "percentage_threshold": 5.0,
+    "mode": "both",
+    "description": "Default materiality: >$50K AND >5% of budget"
+  },
+  "category_thresholds": {
+    "materials": {
+      "amount_threshold": 75000,
+      "percentage_threshold": 3.0,
+      "mode": "both",
+      "description": "Materials: >$75K AND >3% of budget"
+    },
+    "labor": {
+      "amount_threshold": 40000,
+      "percentage_threshold": 4.0,
+      "mode": "both",
+      "description": "Labor: >$40K AND >4% of budget"
+    },
+    "overhead": {
+      "amount_threshold": 25000,
+      "percentage_threshold": 10.0,
+      "mode": "either",
+      "description": "Overhead: >$25K OR >10% of budget"
+    }
+  },
+  "min_items_for_analysis": 3,
+  "max_items_for_analysis": 20
+}

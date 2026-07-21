@@ -1,0 +1,55 @@
+{
+  "case_sensitive": false,
+  "mappings": [
+    {
+      "source_account": "6100-Mfg Overhead",
+      "target_account": "Manufacturing Overhead",
+      "match_type": "exact",
+      "confidence": 1.0,
+      "notes": "GL account number to descriptive name"
+    },
+    {
+      "source_account": "6200-Direct Labor",
+      "target_account": "Direct Labor",
+      "match_type": "exact",
+      "confidence": 1.0,
+      "notes": "Standard labor mapping"
+    },
+    {
+      "source_account": "Raw Materials",
+      "target_account": "Manufacturing Materials",
+      "match_type": "alias",
+      "confidence": 0.9,
+      "notes": "Alias match for variations like 'Raw Materials - Automotive'"
+    },
+    {
+      "source_account": "components",
+      "target_account": "Manufacturing Materials",
+      "match_type": "pattern",
+      "pattern": "components|parts|raw materials",
+      "confidence": 0.7,
+      "notes": "Pattern match for any account containing materials keywords"
+    }
+  ],
+  "groups": [
+    {
+      "target_account": "Total Labor Costs",
+      "source_accounts": [
+        "6200-Direct Labor",
+        "6210-Indirect Labor",
+        "6220-Payroll Taxes",
+        "6230-Employee Benefits"
+      ],
+      "notes": "Consolidate all labor-related GL accounts into one budget line"
+    },
+    {
+      "target_account": "Total Materials",
+      "source_accounts": [
+        "6300-Raw Materials",
+        "6310-Purchased Components",
+        "6320-Packaging Materials"
+      ],
+      "notes": "Consolidate all material accounts"
+    }
+  ]
+}
