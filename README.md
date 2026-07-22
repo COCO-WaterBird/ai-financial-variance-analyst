@@ -42,7 +42,7 @@ Run the analysis:
 
 ```bash
 python app.py
-```
+python3 -m streamlit run app.py
 
 ## Project Structure
 

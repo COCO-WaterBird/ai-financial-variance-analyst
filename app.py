@@ -1,12 +1,21 @@
+import os
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from dotenv import load_dotenv
+from openai import OpenAI
+
+load_dotenv()
+openai_client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY", ""))
+
 from src.explanation_generator import generate_variance_explanation, retrieve_historical_context
 from src.transaction_analyzer import get_supporting_transactions
 from src.rag_engine import RAGEngine
+from src.management_actions_ui import render_management_actions_tab
+from src.id_generator import generate_variance_id
 
 
 st.set_page_config(
@@ -366,6 +375,18 @@ if st.session_state.get(
     total_favorable = favorable_df["Variance Amount"].sum()
     sum_of_variances = variance_df["Variance Amount"].sum()
 
+    # Derive reporting period from the data
+    if "Month" in variance_df.columns and not variance_df["Month"].dropna().empty:
+        month_col = variance_df["Month"].dropna()
+        min_dt = month_col.min()
+        max_dt = month_col.max()
+        if min_dt.year == max_dt.year:
+            period = f"{min_dt.strftime('%B')}–{max_dt.strftime('%B')} {min_dt.year}"
+        else:
+            period = f"{min_dt.strftime('%B %Y')}–{max_dt.strftime('%B %Y')}"
+    else:
+        period = "Unknown Period"
+
     material_net = material_df["Variance Amount"].sum()
     remaining_net = net_variance - material_net
     remaining_items_count = len(variance_df) - len(material_df)
@@ -596,15 +617,161 @@ if st.session_state.get(
         kpi5.metric("Gross Favorable", f"${abs(total_favorable):,.0f}", delta="Favorable" if total_favorable else None, delta_color="normal")
         kpi6.metric("Material Coverage", f"{coverage:.1f}%")
 
-        # Budget bridge
-        st.markdown("**Budget Bridge**")
-        bridge_formula = (
-            f"${total_budget/1e6:.3f}M"
-            f" + ${total_unfavorable/1e6:.3f}M"
-            f" − ${abs(total_favorable)/1e6:.3f}M"
-            f" = **${total_actual/1e6:.3f}M**"
+        # Overall Status summary
+        if net_variance >= 0:
+            status_emoji = "⚠️"
+            status_label = "Unfavorable"
+        else:
+            status_emoji = "✅"
+            status_label = "Favorable"
+
+        top_drivers_df = (
+            variance_df[variance_df["Variance Direction"] == "Unfavorable"]
+            .nlargest(5, "Variance Amount")
         )
-        st.code(bridge_formula, language=None)
+
+        st.markdown("#### Overall Status")
+        st.markdown(
+            f"**{status_emoji} {status_label}** — "
+            f"Net variance of **${abs(net_variance):,.0f}** "
+            f"({'+' if net_variance >= 0 else '-'}${abs(net_variance):,.0f} vs. budget)"
+        )
+
+        if not top_drivers_df.empty:
+            st.markdown("**Primary Drivers:**")
+            for i, (_, row) in enumerate(top_drivers_df.iterrows(), 1):
+                name = str(row.get("Account Name", row.get("Account", "Unknown"))).strip()
+                amount = row["Variance Amount"]
+                st.markdown(f"  {i}. {name} — **+${amount:,.0f}**")
+
+        st.divider()
+
+        # Waterfall chart + narrative analysis
+        st.markdown("**Budget Bridge Analysis**")
+        wf_col_chart, wf_col_text = st.columns([1.2, 1])
+
+        with wf_col_chart:
+            # Build waterfall data from top 8 variance drivers
+            drivers_df = (
+                variance_df[["Account Name", "Variance Amount", "Variance Direction"]]
+                .copy()
+            )
+            drivers_df["Abs_Var"] = drivers_df["Variance Amount"].abs()
+            drivers_df = (
+                drivers_df.sort_values("Abs_Var", ascending=False)
+                .head(8)
+                .sort_values("Variance Amount", ascending=True)
+            )
+
+            var_rows = list(drivers_df.iterrows())
+
+            # Build VERTICAL waterfall: Budget → Drivers → Actual
+            # using go.Bar for full per-bar base control
+            budget_v = float(total_budget)
+
+            # For each bar, compute (x_label, base, height)
+            bar_data = []
+            # Budget
+            bar_data.append(("Budget", 0, budget_v))
+            # Drivers — each unfavorable adds on top of running total,
+            # each favorable subtracts from running total
+            running = budget_v
+            for _, row in var_rows:
+                var = float(row["Variance Amount"])
+                name = str(row["Account Name"])[:30]
+                if var > 0:  # unfavorable: starts at running, extends up
+                    bar_data.append((name, running, var))
+                    running += var
+                else:  # favorable: starts at running + var, extends up to running
+                    bar_data.append((name, running + var, abs(var)))
+                    running += var
+            # Actual
+            bar_data.append(("Actual", 0, running))
+
+            wf_labels = [b[0] for b in bar_data]
+            wf_bases = [b[1] for b in bar_data]
+            wf_heights = [b[2] for b in bar_data]
+            wf_colors = (
+                ["#4F46E5"]  # Budget
+                + ["#EF4444" if float(r["Variance Amount"]) > 0 else "#22C55E"
+                   for _, r in var_rows]
+                + ["#4F46E5"]  # Actual
+            )
+
+            fig_wf = go.Figure()
+            fig_wf.add_trace(go.Bar(
+                x=wf_labels,
+                y=wf_heights,
+                base=wf_bases,
+                marker=dict(
+                    color=wf_colors,
+                    line=dict(color=wf_colors, width=0),
+                ),
+                text=[f"${h/1e6:.3f}M" for h in wf_heights],
+                textposition="outside",
+                cliponaxis=False,
+                showlegend=False,
+                hovertemplate="<b>%{x}</b><br>Amount: $%{customdata:,.0f}<extra></extra>",
+                customdata=wf_heights,
+            ))
+
+            # Connector lines between consecutive bar tops
+            for i in range(len(bar_data) - 1):
+                top_curr = wf_bases[i] + wf_heights[i]
+                fig_wf.add_shape(
+                    type="line",
+                    x0=i + 0.5, x1=i + 0.5,
+                    y0=top_curr, y1=top_curr,
+                    line=dict(color="#9CA3AF", width=1),
+                    layer="above",
+                )
+
+            fig_wf.update_layout(
+                height=360,
+                margin=dict(l=10, r=10, t=10, b=60),
+                xaxis_title=None,
+                yaxis_title="USD ($M)",
+                plot_bgcolor="white",
+                font=dict(size=11),
+                showlegend=False,
+                xaxis=dict(tickangle=-25),
+                barmode="overlay",
+            )
+            st.plotly_chart(fig_wf, use_container_width=True)
+
+        with wf_col_text:
+            # Narrative
+            delta_pct = (net_variance / total_budget * 100) if total_budget else 0
+            direction_word = "higher" if net_variance > 0 else "lower"
+            st.markdown(
+                f"**Actual spending of ${total_actual/1e6:.2f}M was "
+                f"{direction_word} than budget by **"
+                f"**${abs(net_variance)/1e6:.2f}M ({abs(delta_pct):.1f}%)**."
+            )
+
+            top5_unfav = (
+                variance_df[variance_df["Variance Direction"] == "Unfavorable"]
+                .nlargest(5, "Variance Amount")
+            )
+            if not top5_unfav.empty:
+                st.markdown("**Top Unfavorable Drivers:**")
+                for i, (_, row) in enumerate(top5_unfav.iterrows(), 1):
+                    st.markdown(
+                        f"  {i}. **{str(row['Account Name'])[:40]}** "
+                        f"+${row['Variance Amount']:,.0f}"
+                    )
+
+            top5_fav = (
+                variance_df[variance_df["Variance Direction"] == "Favorable"]
+                .nsmallest(5, "Variance Amount")
+            )
+            if not top5_fav.empty:
+                st.markdown("**Top Favorable Drivers:**")
+                for i, (_, row) in enumerate(top5_fav.iterrows(), 1):
+                    st.markdown(
+                        f"  {i}. **{str(row['Account Name'])[:40]}** "
+                        f"-${abs(row['Variance Amount']):,.0f}"
+                    )
 
         # Reconciliation check
         diff = abs(total_actual - total_budget - sum_of_variances)
@@ -1008,39 +1175,29 @@ if st.session_state.get(
     # Tab 5: Management Actions
     # -----------------------------------------------------
     with tab5:
-        action_rows = []
+        # Inject variance_id into each variance dict so the workflow module can use it
+        enriched_explanations = []
         for item in ai_explanations:
-            exp = item.get("explanation")
-            var = item["variance"]
-            if not exp or not exp.management_action:
-                continue
-            act = exp.management_action
-            abs_var = abs(var["Variance Amount"])
-            priority = "High" if abs_var > 200000 else ("Medium" if abs_var > 100000 else "Low")
-            action_rows.append({
-                "Priority": priority,
-                "Issue": var["Display_Name"],
-                "Action": act.action_description,
-                "Owner": act.owner,
-                "Due Date": act.due_date or "TBD",
-                "Forecast Impact": act.forecast_impact or "TBD",
-                "Status": act.status,
-            })
-
-        if action_rows:
-            action_df = pd.DataFrame(action_rows)
-            priority_order = {"High": 0, "Medium": 1, "Low": 2}
-            action_df["_p"] = action_df["Priority"].map(priority_order)
-            action_df = action_df.sort_values("_p").drop(columns=["_p"])
-            st.dataframe(action_df, hide_index=True, use_container_width=True)
-
-            counts = action_df["Status"].value_counts()
-            st.markdown(
-                f"**Summary:** "
-                + ", ".join(f"**{k}:** {v}" for k, v in counts.items())
+            var = item.get("variance", {})
+            period_val = var.get("Period", period)
+            var_id = var.get("variance_id") or generate_variance_id(
+                period=period_val,
+                department=var.get("Department", ""),
+                project_id=var.get("Project ID"),
+                cost_center=var.get("Cost Center"),
+                account_code=var.get("Account"),
+                account_name=var.get("Account Name"),
             )
-        else:
-            st.info("No management actions identified yet. Run AI analysis to generate actions.")
+            item["variance"]["variance_id"] = var_id
+            enriched_explanations.append(item)
+
+        render_management_actions_tab(
+            ai_explanations=enriched_explanations,
+            period=period,
+            total_budget=total_budget,
+            total_actual=total_actual,
+            openai_client=openai_client,
+        )
 
     # -----------------------------------------------------
     # Tab 6: Transaction Drill-down
